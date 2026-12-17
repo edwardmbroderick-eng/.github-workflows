@@ -38,7 +38,7 @@ jobs:
           GIT_CONFIG_KEY_1=http.https://github.com/.extraheader \
           GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}" \
           git fetch --quiet --no-tags origin \
-            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" "+${GITHUB_REF}:refs/ci/event"
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" "+${GITHUB_SHA}:refs/ci/event"
           test "$(git rev-parse refs/ci/event)" = "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
