@@ -1,0 +1,62 @@
+name: ci
+
+# Self-test of the reusable gate-baseline workflow, and this repository's own required check.
+# Shape is the caller template in infrastructure/rulesets/ci-template.yml: every job feeds `gate`,
+# which is the only check the ruleset (infrastructure/rulesets/default.json) requires.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  baseline:
+    uses: ./.github/workflows/gate-baseline.yml
+    with:
+      scan-paths: .
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shell scripts parse and workflow files are valid YAML
+        run: |
+          set -euo pipefail
+          for f in gitleaks/*.sh; do bash -n "$f"; echo "ok $f"; done
+          for f in .github/workflows/*.yml; do python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$f"; echo "ok $f"; done
+          # Every external action or workflow reference is pinned to a 40-character commit SHA.
+          bad=0
+          while IFS= read -r line; do
+            ref="${line##*@}"; ref="${ref%% *}"
+            if ! [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::unpinned reference: $line"; bad=1; fi
+          done < <(grep -RhoE 'uses:\s*[^./ ][^@ ]*@[^ ]+' .github/workflows || true)
+          test "$bad" = 0
+
+  gate:
+    needs: [baseline, lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every required job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed="$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success") | .key')"
+          if [ -n "$failed" ]; then
+            echo "::error::gate failed, jobs not successful: $(echo "$failed" | tr '\n' ' ')"
+            exit 1
+          fi
