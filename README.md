@@ -23,3 +23,6 @@ references (tested on THE-640, 2026-12-17).
 1. Merge the change here; note the merge commit SHA.
 2. In each repository, change the `@<sha>` in `ci.yml` by pull request (a `.github/` change: pipeline reviewer).
    Dependabot keeps these pins current once configured for `github-actions` in that repository.
+3. Before trusting a new pin, prove it is on this repository's `main`: `gh api repos/edwardmbroderick-eng/.github-workflows/compare/<sha>...main --jq .status`
+   must print `ahead` or `identical`. `behind` or `diverged` means an unmerged or foreign commit (a `uses:` pin resolves any
+   commit in the fork network). The caller template's verify step enforces this on every run (THE-689 C2).
