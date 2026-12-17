@@ -53,19 +53,28 @@ jobs:
 
       - name: Fetch the baseline tooling at this workflow's own commit (public repository, no credentials)
         env:
-          BASELINE_REPO: ${{ github.job_workflow_sha && 'edwardmbroderick-eng/.github-workflows' || '' }}
+          BASELINE_REPO: edwardmbroderick-eng/.github-workflows
           BASELINE_SHA: ${{ github.job_workflow_sha }}
+          CALLER_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          test -n "$BASELINE_SHA" || { echo "::error::github.job_workflow_sha is empty; cannot pin the baseline tooling"; exit 1; }
           dir="$RUNNER_TEMP/gate-baseline"
-          git init --quiet "$dir"
-          git -C "$dir" remote add origin "https://github.com/${BASELINE_REPO}.git"
-          git -C "$dir" fetch --quiet --no-tags --depth 1 origin "$BASELINE_SHA"
-          git -C "$dir" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$dir" rev-parse HEAD)" = "$BASELINE_SHA"
+          if [ -z "$BASELINE_SHA" ]; then
+            # github.job_workflow_sha is only set for a remote reference (owner/repo/path@sha). A local
+            # reference (uses: ./.github/workflows/gate-baseline.yml) runs at the caller's own commit, which is
+            # already checked out above; that is only valid inside this repository.
+            test "$CALLER_REPO" = "$BASELINE_REPO" || { echo "::error::github.job_workflow_sha is empty and the caller is not $BASELINE_REPO; reference this workflow as $BASELINE_REPO/.github/workflows/gate-baseline.yml@<sha>"; exit 1; }
+            mkdir -p "$dir" && cp -R gitleaks "$dir/gitleaks"
+            echo "baseline tooling from the local checkout at $(git rev-parse HEAD) (self-test)"
+          else
+            git init --quiet "$dir"
+            git -C "$dir" remote add origin "https://github.com/${BASELINE_REPO}.git"
+            git -C "$dir" fetch --quiet --no-tags --depth 1 origin "$BASELINE_SHA"
+            git -C "$dir" checkout --quiet --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$BASELINE_SHA"
+            echo "baseline tooling at $BASELINE_SHA"
+          fi
           test -f "$dir/gitleaks/build-gitleaks.sh"
-          echo "baseline tooling at $BASELINE_SHA"
 
       - name: Build gitleaks from pinned source (patched Go toolchain)
         run: bash "$RUNNER_TEMP/gate-baseline/gitleaks/build-gitleaks.sh" "$RUNNER_TEMP/gitleaks-build"
