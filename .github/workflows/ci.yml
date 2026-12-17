@@ -1,8 +1,8 @@
 name: ci
 
-# Self-test of the reusable gate-baseline workflow, and this repository's own required check.
-# Shape is the caller template in infrastructure/rulesets/ci-template.yml: every job feeds `gate`,
-# which is the only check the ruleset (infrastructure/rulesets/default.json) requires.
+# This repository's own required check and the self-test of the gate-baseline composite action.
+# Shape is the caller template in infrastructure/rulesets/ci-template.yml: one job named `gate`, the only
+# check the ruleset (infrastructure/rulesets/default.json) requires.
 
 on:
   pull_request:
@@ -17,46 +17,49 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  baseline:
-    uses: ./.github/workflows/gate-baseline.yml
-    with:
-      scan-paths: .
-
-  lint:
+  gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out full history (pinned git fetch, no persisted credentials)
+        env:
+          GIT_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          # Same step as tidemark ci.yml (THE-452): no third-party code runs before the scan.
+          set -euo pipefail
+          git --version
+          test "$GITHUB_SERVER_URL" = "https://github.com"
+          auth="$(printf 'x-access-token:%s' "$GIT_AUTH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git init --quiet .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          GIT_CONFIG_COUNT=2 \
+          GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
+          GIT_CONFIG_KEY_1=http.https://github.com/.extraheader \
+          GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}" \
+          git fetch --quiet --no-tags origin \
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" "+${GITHUB_REF}:refs/ci/event"
+          test "$(git rev-parse refs/ci/event)" = "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git config --local --get-regexp 'extraheader|url\.' || true)" = ""
+          echo "HEAD=$(git rev-parse HEAD) commits=$(git rev-list --count HEAD)"
+
+      - name: Secret-scan baseline (self-test of the composite action at this commit)
+        uses: ./gate-baseline
         with:
-          persist-credentials: false
-      - name: Shell scripts parse and workflow files are valid YAML
+          scan-paths: .
+
+      - name: Shell scripts parse, YAML is valid, every external reference is SHA-pinned
         run: |
           set -euo pipefail
-          for f in gitleaks/*.sh; do bash -n "$f"; echo "ok $f"; done
-          for f in .github/workflows/*.yml; do python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$f"; echo "ok $f"; done
-          # Every external action or workflow reference is pinned to a 40-character commit SHA.
+          for f in gate-baseline/gitleaks/*.sh; do bash -n "$f"; echo "ok $f"; done
+          for f in .github/workflows/*.yml gate-baseline/action.yml; do
+            python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$f"; echo "ok $f"
+          done
           bad=0
           while IFS= read -r line; do
             ref="${line##*@}"; ref="${ref%% *}"
             if ! [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::unpinned reference: $line"; bad=1; fi
-          done < <(grep -RhoE 'uses:\s*[^./ ][^@ ]*@[^ ]+' .github/workflows || true)
+          done < <(grep -RhoE 'uses:\s*[^./ ][^@ ]*@[^ ]+' .github/workflows gate-baseline || true)
           test "$bad" = 0
-
-  gate:
-    needs: [baseline, lint]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Every required job succeeded
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          failed="$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success") | .key')"
-          if [ -n "$failed" ]; then
-            echo "::error::gate failed, jobs not successful: $(echo "$failed" | tr '\n' ' ')"
-            exit 1
-          fi
